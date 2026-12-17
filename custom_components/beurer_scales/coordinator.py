@@ -89,10 +89,11 @@ from .protocol.models import (
     WEIGHT_SCALE_SERVICE_UUID,
     model_by_name,
 )
-from .protocol.policy import ReadingPolicy
-from .protocol.readings import Reading
+from .protocol.policy import BACKLOG_AGE, ReadingPolicy
+from .protocol.readings import Reading, reading_metrics
 from .protocol.scale_user import SlotState, explain_slot
 from .protocol.session import ScaleSession
+from .statistics import WEIGHT_KEY, async_import_reading_statistics
 from .repairs import (
     ScaleUserIssue,
     async_clear_scale_user_issues,
@@ -384,6 +385,28 @@ class ScaleCoordinator:
             )
         if not result.fresh:
             return
+        for reading in result.fresh:
+            # Caught up a day late (ADR 0012): put it on its own day in the
+            # long-term statistics; the state history can't be back-dated.
+            if (
+                reading.timestamp is not None
+                and reading.timestamp < start - BACKLOG_AGE
+            ):
+                async_import_reading_statistics(
+                    self.hass,
+                    self.address,
+                    slot,
+                    reading.timestamp,
+                    {
+                        WEIGHT_KEY: reading.weight_kg,
+                        **{
+                            metric.value: value
+                            for metric, value in reading_metrics(
+                                reading, self.model
+                            ).items()
+                        },
+                    },
+                )
         self._latest[slot] = result.fresh[-1]
         if (subentry := self._scale_users().get(slot)) is not None:
             self.garmin.async_enqueue(subentry.subentry_id, result.fresh, self.model)
