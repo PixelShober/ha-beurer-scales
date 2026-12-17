@@ -279,7 +279,9 @@ class ScaleCoordinator:
         before `async_start`."""
         if (stored := await self._reading_log.async_load()) is not None:
             self._policy = ReadingPolicy(
-                (tuple(e) for e in stored["readings"]), model=self.model
+                (tuple(e) for e in stored["readings"]),
+                model=self.model,
+                newest_fresh=stored.get("newest_fresh"),
             )
         await self.pending_deletions.async_load()
         await self.garmin.async_load()
@@ -291,7 +293,10 @@ class ScaleCoordinator:
         await self.garmin.async_save()
 
     def _reading_log_data(self) -> dict[str, Any]:
-        return {"readings": self._policy.log()}
+        return {
+            "readings": self._policy.log(),
+            "newest_fresh": self._policy.newest_fresh(),
+        }
 
     @callback
     def async_start(self) -> CALLBACK_TYPE:

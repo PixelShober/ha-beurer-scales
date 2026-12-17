@@ -1,5 +1,6 @@
 """The reading policy: fresh, backlog or guessed, and duplicates (ADRs 0005, 0006)."""
 
+import pytest
 from datetime import datetime, timedelta
 
 from custom_components.beurer_scales.protocol.models import BF450, model_by_name
@@ -139,3 +140,55 @@ def test_the_log_keeps_only_recent_readings() -> None:
 
     assert policy.apply([first], SYNC_START).fresh == [first]
     assert policy.apply([third], SYNC_START).fresh == []
+
+
+def test_a_missed_reading_after_the_newest_fresh_one_is_caught_up() -> None:
+    """ADR 0012: a failed sync left it on the scale; the next sync takes it."""
+    yesterday = SYNC_START - timedelta(days=1)
+    before = SYNC_START - timedelta(days=2)
+    policy = ReadingPolicy(model=BF450, newest_fresh={2: before.isoformat()})
+    missed = reading(at=yesterday)
+    today = reading(at=SYNC_START - timedelta(seconds=20))
+
+    result = policy.apply([today, missed], SYNC_START)
+
+    assert result.fresh == [missed, today]
+    assert result.discarded == []
+    assert policy.newest_fresh() == {"2": today.timestamp.isoformat()}  # type: ignore[union-attr]
+
+
+def test_no_catch_up_without_a_fresh_reading_before() -> None:
+    """A scale user HA never synced keeps ADR 0005: its backlog is discarded."""
+    old = reading(at=SYNC_START - timedelta(days=1))
+
+    result = ReadingPolicy(model=BF450).apply([old], SYNC_START)
+
+    assert [(d.reading, d.reason) for d in result.discarded] == [(old, Discard.BACKLOG)]
+
+
+@pytest.mark.parametrize(
+    ("taken", "newest"),
+    [
+        (timedelta(days=3), timedelta(days=2)),  # older than the newest fresh one
+        (timedelta(days=8), timedelta(days=9)),  # older than CATCH_UP_AGE
+    ],
+)
+def test_catch_up_limits(taken: timedelta, newest: timedelta) -> None:
+    old = reading(at=SYNC_START - taken)
+    policy = ReadingPolicy(
+        model=BF450, newest_fresh={2: (SYNC_START - newest).isoformat()}
+    )
+
+    result = policy.apply([old], SYNC_START)
+
+    assert [(d.reading, d.reason) for d in result.discarded] == [(old, Discard.BACKLOG)]
+
+
+def test_readings_are_handled_oldest_first() -> None:
+    """The BF990 sends the newest reading first; entities get the newest last."""
+    first = reading(at=SYNC_START - timedelta(seconds=60))
+    second = reading(at=SYNC_START - timedelta(seconds=10))
+
+    result = ReadingPolicy(model=BF450).apply([second, first], SYNC_START)
+
+    assert result.fresh == [first, second]

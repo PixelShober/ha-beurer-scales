@@ -67,6 +67,13 @@ SESSION_TIMEOUT = 40.0
 # A single request/response round trip; GATT ops take ~0.4 s on a BF450.
 RESPONSE_TIMEOUT = 8.0
 CONNECT_ATTEMPTS = 2
+# A connect through a working path takes 1-6 s. A proxy can hang without an
+# error; give up on it after this long and try another path, while the
+# scale is still awake (the BF990 sleeps ~15 s after a weigh-in, §9.7).
+CONNECT_TIMEOUT = 8.0
+# Paths tried per session. habluetooth counts a failed or abandoned connect
+# against its path, so the next connect prefers another one.
+CONNECT_PATHS = 2
 # Readings are complete once the scale has sent nothing for this long. Frames of a
 # reading arrive ~0.4 s apart, the first ~0.4 s after consent (§9.2, §9.4b).
 QUIET_PERIOD = 2.5
@@ -180,7 +187,7 @@ async def open_session(
     try:
         async with asyncio.timeout_at(ends_at):
             try:
-                client = await _connect(device, on_disconnected)
+                client = await _connect_any_path(device, on_disconnected)
             except PairingFailed as err:
                 if remove_bond is None or not await remove_bond():
                     raise
@@ -190,7 +197,7 @@ async def open_session(
                     device.address,
                     err,
                 )
-                client = await _connect(device, on_disconnected)
+                client = await _connect_any_path(device, on_disconnected)
             _LOGGER.debug(
                 "Session with %s: connected and bonded after %.2f s",
                 device.address,
@@ -222,6 +229,38 @@ def _source(device: BLEDevice) -> str:
     if isinstance(details, dict) and (source := details.get("source")):
         return str(source)
     return "unknown path"
+
+
+async def _connect_any_path(
+    device: BLEDevice, on_disconnected: Callable[[Any], None]
+) -> GattClient:
+    """Connect, giving each path `CONNECT_TIMEOUT`; try up to `CONNECT_PATHS`.
+
+    A path that hangs or fails to connect is given up on and the connect
+    repeated, which habluetooth routes through another path if there is one.
+    Pairing errors are not retried here: they need the bond removed first.
+    """
+    for attempt in range(1, CONNECT_PATHS + 1):
+        try:
+            async with asyncio.timeout(CONNECT_TIMEOUT):
+                return await _connect(device, on_disconnected)
+        except (PairingFailed, PairingUnsupported):
+            raise
+        except (TimeoutError, ScaleConnectionError) as err:
+            reason = (
+                f"no connection within {CONNECT_TIMEOUT:.0f} s"
+                if isinstance(err, TimeoutError)
+                else str(err)
+            )
+            if attempt == CONNECT_PATHS:
+                raise ScaleConnectionError(reason) from err
+            _LOGGER.debug(
+                "Connecting to %s via %s failed (%s); trying another path",
+                device.address,
+                _source(device),
+                reason,
+            )
+    raise AssertionError("unreachable")
 
 
 async def _connect(
