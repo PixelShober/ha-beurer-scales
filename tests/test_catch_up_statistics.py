@@ -42,8 +42,10 @@ async def test_a_caught_up_reading_is_imported_for_its_hour(
     ).replace(minute=0, second=0, microsecond=0)
     assert weight_stat["start"] == expected
     fat_meta, [fat_stat] = by_id["sensor.anna_body_fat"]
-    assert fat_meta["unit_class"] is None
+    assert fat_meta["unit_class"] == "unitless"
     assert fat_stat["mean"] == 18.4
+    bmr_meta, _ = by_id["sensor.anna_basal_metabolic_rate"]
+    assert bmr_meta["unit_class"] == "energy"
 
 
 async def test_no_import_without_the_recorder(hass: HomeAssistant) -> None:

@@ -44,8 +44,22 @@ def async_import_reading_statistics(
         StatisticMetaData,
     )
     from homeassistant.components.recorder.statistics import (  # noqa: PLC0415
+        STATISTIC_UNIT_TO_UNIT_CONVERTER,
         async_import_statistics,
     )
+
+    def unit_class(device_class: str | None, unit: str | None) -> str | None:
+        # As the recorder's sensor platform derives it, so the imported
+        # metadata matches what it compiles: `%` is "unitless", kcal "energy".
+        if (
+            device_class
+            and (converter := UNIT_CONVERTERS.get(device_class))
+            and unit in converter.VALID_UNITS
+        ):
+            return converter.UNIT_CLASS
+        if converter := STATISTIC_UNIT_TO_UNIT_CONVERTER.get(unit):
+            return converter.UNIT_CLASS
+        return None
 
     registry = er.async_get(hass)
     start = dt_util.as_utc(
@@ -58,14 +72,13 @@ def async_import_reading_statistics(
         if entity_id is None or (state := hass.states.get(entity_id)) is None:
             continue
         unit = state.attributes.get("unit_of_measurement")
-        converter = UNIT_CONVERTERS.get(state.attributes.get("device_class"))
         metadata = StatisticMetaData(
             mean_type=StatisticMeanType.ARITHMETIC,
             has_sum=False,
             name=None,
             source="recorder",
             statistic_id=entity_id,
-            unit_class=converter.UNIT_CLASS if converter else None,
+            unit_class=unit_class(state.attributes.get("device_class"), unit),
             unit_of_measurement=unit,
         )
         value = float(value)
